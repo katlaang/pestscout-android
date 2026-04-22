@@ -322,7 +322,7 @@ interface PestScoutApi {
     suspend fun listSessionPhotos(@Path("sessionId") sessionId: String): Response<List<ScoutingPhotoDto>>
 
     @POST("scouting/photos/register")
-    suspend fun registerPhoto(@Body request: PhotoMetadataRequestDto): Response<ScoutingPhotoDto>
+    suspend fun registerPhoto(@Body request: PhotoMetadataRequestDto): Response<RegisterScoutingPhotoResponseDto>
 
     @POST("scouting/photos/confirm")
     suspend fun confirmPhotoUpload(@Body request: PhotoUploadConfirmDto): Response<ScoutingPhotoDto>

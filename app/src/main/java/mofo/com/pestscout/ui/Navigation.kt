@@ -1,7 +1,10 @@
 package mofo.com.pestscout.ui
 
 import androidx.compose.runtime.Composable
-import androidx.navigation.NavHostController
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -28,6 +31,7 @@ object Routes {
     const val CHANGE_PASSWORD = "change_password?mandatory={mandatory}"
     const val FARM_SELECTOR = "farm_selector"
     const val DASHBOARD = "dashboard/{farmId}"
+    const val SCOUT_SESSIONS = "scout_sessions/{farmId}"
     const val SESSION_LIST = "session_list/{farmId}"
     const val CREATE_SESSION = "create_session/{farmId}"
     const val SESSION_DETAIL = "session_detail/{sessionId}"
@@ -42,29 +46,54 @@ object Routes {
 }
 
 @Composable
-fun PestScoutNavGraph(
-    navController: NavHostController = rememberNavController(),
-    isLoggedIn: Boolean = false
-) {
-    val startDestination = if (isLoggedIn) Routes.FARM_SELECTOR else Routes.LOGIN
+fun PestScoutNavHost() {
+    val navController = rememberNavController()
 
-    NavHost(navController = navController, startDestination = startDestination) {
+    NavHost(navController = navController, startDestination = Routes.LOGIN) {
+
+        // ═══════════════════════════════════════════════════════
+        // LOGIN — routes by role after authentication
+        // ═══════════════════════════════════════════════════════
 
         composable(Routes.LOGIN) {
             LoginScreen(
-                onLoginSuccess = { passwordChangeRequired ->
+                onLoginSuccess = { role, farmId, passwordChangeRequired ->
                     if (passwordChangeRequired) {
                         navController.navigate("change_password?mandatory=true") {
                             popUpTo(Routes.LOGIN) { inclusive = true }
                         }
-                    } else {
-                        navController.navigate(Routes.FARM_SELECTOR) {
-                            popUpTo(Routes.LOGIN) { inclusive = true }
+                        return@LoginScreen
+                    }
+
+                    // Role-based routing:
+                    // SCOUT → straight to their session list (skip farm selector)
+                    // MANAGER/FARM_ADMIN/SUPER_ADMIN → farm selector → dashboard
+                    when (role) {
+                        "SCOUT" -> {
+                            if (farmId != null) {
+                                navController.navigate("scout_sessions/$farmId") {
+                                    popUpTo(Routes.LOGIN) { inclusive = true }
+                                }
+                            } else {
+                                // Scout without farm assignment — show profile so they can see the issue
+                                navController.navigate(Routes.PROFILE) {
+                                    popUpTo(Routes.LOGIN) { inclusive = true }
+                                }
+                            }
+                        }
+                        else -> {
+                            navController.navigate(Routes.FARM_SELECTOR) {
+                                popUpTo(Routes.LOGIN) { inclusive = true }
+                            }
                         }
                     }
                 }
             )
         }
+
+        // ═══════════════════════════════════════════════════════
+        // PASSWORD CHANGE (mandatory or voluntary)
+        // ═══════════════════════════════════════════════════════
 
         composable(
             route = Routes.CHANGE_PASSWORD,
@@ -74,17 +103,41 @@ fun PestScoutNavGraph(
             ChangePasswordScreen(
                 isMandatory = mandatory,
                 onSuccess = {
-                    navController.navigate(Routes.FARM_SELECTOR) {
+                    // After password change, go to login to re-authenticate with new password
+                    navController.navigate(Routes.LOGIN) {
                         popUpTo(0) { inclusive = true }
                     }
                 },
                 onSkip = if (!mandatory) ({
-                    navController.navigate(Routes.FARM_SELECTOR) {
-                        popUpTo(0) { inclusive = true }
-                    }
+                    navController.popBackStack()
                 }) else null
             )
         }
+
+        // ═══════════════════════════════════════════════════════
+        // SCOUT FLOW — session list is the home screen
+        // ═══════════════════════════════════════════════════════
+
+        composable(
+            route = Routes.SCOUT_SESSIONS,
+            arguments = listOf(navArgument("farmId") { type = NavType.StringType })
+        ) { backStack ->
+            val farmId = backStack.arguments?.getString("farmId") ?: return@composable
+            SessionListScreen(
+                farmId = farmId,
+                onSessionClick = { sessionId -> navController.navigate("session_detail/$sessionId") },
+                onCreateSession = {}, // Scouts cannot create sessions
+                onProfileClick = { navController.navigate(Routes.PROFILE) },
+                onBack = {
+                    // Scout "back" goes to profile (no farm selector for scouts)
+                    navController.navigate(Routes.PROFILE)
+                }
+            )
+        }
+
+        // ═══════════════════════════════════════════════════════
+        // MANAGER / ADMIN FLOW — farm selector is the home screen
+        // ═══════════════════════════════════════════════════════
 
         composable(Routes.FARM_SELECTOR) {
             FarmSelectorScreen(
@@ -112,6 +165,10 @@ fun PestScoutNavGraph(
             )
         }
 
+        // ═══════════════════════════════════════════════════════
+        // SHARED SCREENS (both scout and manager flows)
+        // ═══════════════════════════════════════════════════════
+
         composable(
             route = Routes.SESSION_LIST,
             arguments = listOf(navArgument("farmId") { type = NavType.StringType })
@@ -121,6 +178,7 @@ fun PestScoutNavGraph(
                 farmId = farmId,
                 onSessionClick = { sessionId -> navController.navigate("session_detail/$sessionId") },
                 onCreateSession = { navController.navigate("create_session/$farmId") },
+                onProfileClick = { navController.navigate(Routes.PROFILE) },
                 onBack = { navController.popBackStack() }
             )
         }
@@ -172,10 +230,14 @@ fun PestScoutNavGraph(
             ObservationEntryScreen(
                 sessionId = sessionId,
                 targetId = targetId,
+                onPhotoCapture = { sId, tId, bay, bench, spot ->
+                    navController.navigate("photo_capture/$sId/$tId/$bay/$bench/$spot")
+                },
                 onBack = { navController.popBackStack() }
             )
         }
 
+        // PhotoCaptureScreen signature: (onPhotoCaptured: (File) -> Unit, onDismiss: () -> Unit)
         composable(
             route = Routes.PHOTO_CAPTURE,
             arguments = listOf(
@@ -208,21 +270,22 @@ fun PestScoutNavGraph(
             )
         }
 
+        // RecommendationEntryScreen is stateless — state managed via remember here
         composable(
             route = Routes.RECOMMENDATIONS,
             arguments = listOf(navArgument("sessionId") { type = NavType.StringType })
         ) { backStack ->
             val sessionId = backStack.arguments?.getString("sessionId") ?: return@composable
-            val biologicalControl = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
-            val chemicalSprays = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
-            val otherMethods = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+            var biologicalControl by remember { mutableStateOf("") }
+            var chemicalSprays by remember { mutableStateOf("") }
+            var otherMethods by remember { mutableStateOf("") }
             RecommendationEntryScreen(
-                biologicalControl = biologicalControl.value,
-                chemicalSprays = chemicalSprays.value,
-                otherMethods = otherMethods.value,
-                onBiologicalControlChange = { biologicalControl.value = it },
-                onChemicalSpraysChange = { chemicalSprays.value = it },
-                onOtherMethodsChange = { otherMethods.value = it },
+                biologicalControl = biologicalControl,
+                chemicalSprays = chemicalSprays,
+                otherMethods = otherMethods,
+                onBiologicalControlChange = { biologicalControl = it },
+                onChemicalSpraysChange = { chemicalSprays = it },
+                onOtherMethodsChange = { otherMethods = it },
                 onSave = { navController.popBackStack() },
                 onBack = { navController.popBackStack() }
             )

@@ -505,6 +505,20 @@ data class ScoutingPhotoDto(
 )
 
 @Serializable
+data class RegisterScoutingPhotoResponseDto(
+    val photoId: String? = null,
+    val localPhotoId: String,
+    val objectKey: String,
+    val uploadUrl: String? = null,
+    val storageUrl: String? = null,
+    val signedUrl: String? = null,
+    val presignedUrl: String? = null,
+    val headers: Map<String, String> = emptyMap(),
+    val uploadHeaders: Map<String, String> = emptyMap(),
+    val requiredHeaders: Map<String, String> = emptyMap()
+)
+
+@Serializable
 data class PhotoMetadataRequestDto(
     val sessionId: String, val observationId: String? = null,
     val sessionTargetId: String? = null, val bayIndex: Int? = null,

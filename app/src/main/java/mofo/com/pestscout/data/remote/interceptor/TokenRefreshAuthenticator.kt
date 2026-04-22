@@ -1,12 +1,14 @@
 package mofo.com.pestscout.data.remote.interceptor
 
-import kotlinx.serialization.json.Json
+import mofo.com.pestscout.data.local.SessionExpiredEvent
 import mofo.com.pestscout.data.local.TokenManager
 import mofo.com.pestscout.data.remote.dto.RefreshTokenRequestDto
+import kotlinx.serialization.json.Json
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import javax.inject.Inject
+import javax.inject.Provider
 
 /**
  * OkHttp Authenticator that intercepts 401 responses and attempts
@@ -17,7 +19,8 @@ import javax.inject.Inject
  */
 class TokenRefreshAuthenticator @Inject constructor(
     private val tokenManager: TokenManager,
-    private val json: Json
+    private val json: Json,
+    private val sessionExpiredEvent: SessionExpiredEvent
 ) : Authenticator {
 
     @Volatile
@@ -27,17 +30,20 @@ class TokenRefreshAuthenticator @Inject constructor(
         // Don't retry if we've already attempted refresh for this chain
         if (responseCount(response) >= 2) {
             tokenManager.clearSession()
+            sessionExpiredEvent.fire()
             return null
         }
 
         // Don't try to refresh the refresh endpoint itself
         if (response.request.url.encodedPath.contains("auth/refresh")) {
             tokenManager.clearSession()
+            sessionExpiredEvent.fire()
             return null
         }
 
         val refreshToken = tokenManager.getRefreshToken() ?: run {
             tokenManager.clearSession()
+            sessionExpiredEvent.fire()
             return null
         }
 
@@ -61,6 +67,7 @@ class TokenRefreshAuthenticator @Inject constructor(
             val newToken = performTokenRefresh(refreshToken, response.request)
                 ?: run {
                     tokenManager.clearSession()
+                    sessionExpiredEvent.fire()
                     return null
                 }
 

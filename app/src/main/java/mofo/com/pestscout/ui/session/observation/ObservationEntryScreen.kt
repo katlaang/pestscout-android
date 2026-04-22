@@ -3,48 +3,92 @@ package mofo.com.pestscout.ui.session.observation
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Badge
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.ui.platform.LocalFocusManager
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import mofo.com.pestscout.ui.common.theme.severityColorFromCount
 import mofo.com.pestscout.util.SpeciesCatalog
 
-/**
- * The observation entry screen mirrors the paper scouting sheet (Scouting_Report.xlsx):
- *
- *  Bay ID | Bed ID | Red Spider | Thrips | Whiteflies | M/bugs | FCM | ... | Diseases... | Remarks
- *  A      | 1      | [count]    | ...
- *         | 2      |            | ...
- *  B      | 3      | ...
- *
- * Scouts tap a cell in the grid to enter a pest/disease count for that bay+bed+species combination.
- */
+private val PestHeaderColor = Color(0xFFC8E6C9)
+private val BeneficialHeaderColor = Color(0xFFFFF9C4)
+private val DiseaseHeaderColor = Color(0xFFFFCDD2)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ObservationEntryScreen(
     sessionId: String,
     targetId: String,
+    onPhotoCapture: (sessionId: String, targetId: String, bayIndex: Int, benchIndex: Int, spotIndex: Int) -> Unit,
     onBack: () -> Unit,
     viewModel: ObservationEntryViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val scrollState = rememberScrollState()
+    val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
+    var activeCellKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val pests = SpeciesCatalog.pests
+    val beneficials = SpeciesCatalog.beneficials
+    val diseases = SpeciesCatalog.diseases
+    val allSpecies = pests + beneficials + diseases
 
     LaunchedEffect(sessionId, targetId) {
         viewModel.loadSession(sessionId, targetId)
@@ -53,172 +97,342 @@ fun ObservationEntryScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Record Observations") },
+                title = {
+                    Text(uiState.sectionName ?: "Section observations")
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
                     if (uiState.pendingCount > 0) {
                         Badge(containerColor = MaterialTheme.colorScheme.error) {
-                            Text("${uiState.pendingCount}")
+                            Text(uiState.pendingCount.toString())
                         }
+                    }
+                    TextButton(onClick = onBack) {
+                        Text("Done")
                     }
                 }
             )
         }
     ) { padding ->
+        if (uiState.isLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator()
+            }
+            return@Scaffold
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // Session header info
-            if (uiState.sessionDate != null) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                uiState.sectionSize?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                Text(
+                    text = "Tap a value to type. Counts auto-save. Remarks are on the far right.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                uiState.errorMessage?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+
+            if (uiState.gridRows.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No section layout is available for this session.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                return@Scaffold
+            }
+
+            val colWidth = 80
+            val bayColWidth = 72
+            val benchColWidth = 64
+            val remarksColWidth = 176
+            val tableWidth = bayColWidth + benchColWidth + (colWidth * allSpecies.size) + remarksColWidth
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .horizontalScroll(scrollState, enabled = false)
+                    .draggable(
+                        orientation = Orientation.Horizontal,
+                        state = rememberDraggableState { delta ->
+                            scrollState.dispatchRawDelta(-delta)
+                        },
+                        onDragStarted = {
+                            focusManager.clearFocus(force = true)
+                            activeCellKey = null
+                        }
+                    )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(tableWidth.dp)
+                        .fillMaxHeight()
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(24.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
                     ) {
-                        Column {
-                            Text("Date", style = MaterialTheme.typography.labelSmall)
-                            Text(uiState.sessionDate!!, style = MaterialTheme.typography.bodyMedium)
-                        }
-                        uiState.targetName?.let {
-                            Column {
-                                Text("Section", style = MaterialTheme.typography.labelSmall)
-                                Text(it, style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                        uiState.crop?.let {
-                            Column {
-                                Text("Crop", style = MaterialTheme.typography.labelSmall)
-                                Text(it, style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                    }
-                }
-            }
+                        Spacer(modifier = Modifier.width((bayColWidth + benchColWidth).dp))
 
-            // Category tabs
-            TabRow(
-                selectedTabIndex = uiState.selectedCategoryIndex
-            ) {
-                listOf("Pests", "Diseases", "Beneficial").forEachIndexed { index, title ->
-                    Tab(
-                        selected = uiState.selectedCategoryIndex == index,
-                        onClick = { viewModel.selectCategory(index) },
-                        text = { Text(title, fontSize = 13.sp) }
-                    )
-                }
-            }
-
-            // Scouting grid — horizontally scrollable table
-            val species = when (uiState.selectedCategoryIndex) {
-                0 -> SpeciesCatalog.pests
-                1 -> SpeciesCatalog.diseases
-                else -> SpeciesCatalog.beneficials
-            }
-
-            if (uiState.isLoading) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            } else {
-                val scrollState = rememberScrollState()
-
-                // Column headers
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(scrollState)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(vertical = 8.dp)
-                ) {
-                    // Fixed columns
-                    HeaderCell("Bay", width = 50)
-                    HeaderCell("Bed", width = 50)
-
-                    // Species columns
-                    species.forEach { entry ->
-                        HeaderCell(
-                            text = entry.displayName.take(10),
-                            width = 72
-                        )
-                    }
-
-                    HeaderCell("Notes", width = 100)
-                }
-
-                // Grid rows
-                LazyColumn(modifier = Modifier.horizontalScroll(scrollState)) {
-                    items(uiState.gridRows) { row ->
-                        Row(
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                                .width((colWidth * pests.size).dp)
+                                .background(PestHeaderColor)
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            // Bay label (shown only for first bed in bay)
-                            DataCell(
-                                text = row.bayLabel ?: "",
-                                width = 50,
-                                bold = true
+                            Text(
+                                text = "PEST",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF2E7D32)
                             )
+                        }
 
-                            // Bed label
-                            DataCell(text = row.bedLabel, width = 50)
+                        Box(
+                            modifier = Modifier
+                                .width((colWidth * beneficials.size).dp)
+                                .background(BeneficialHeaderColor)
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "BENEFICIAL",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFF57F17)
+                            )
+                        }
 
-                            // Species count cells — tappable
-                            species.forEach { speciesEntry ->
-                                val cellKey = "${row.bayIndex}:${row.bedIndex}:${speciesEntry.code}"
-                                val currentCount = uiState.cellValues[cellKey]
+                        Box(
+                            modifier = Modifier
+                                .width((colWidth * diseases.size).dp)
+                                .background(DiseaseHeaderColor)
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "DISEASE",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFC62828)
+                            )
+                        }
 
-                                CountCell(
-                                    count = currentCount,
-                                    width = 72,
-                                    onClick = {
-                                        viewModel.openCountDialog(
-                                            bayIndex = row.bayIndex,
-                                            bayTag = row.bayLabel ?: "Bay-${row.bayIndex}",
-                                            benchIndex = row.bedIndex,
-                                            benchTag = row.bedLabel,
-                                            speciesCode = speciesEntry.code,
-                                            speciesName = speciesEntry.displayName,
-                                            currentCount = currentCount
+                        Box(
+                            modifier = Modifier
+                                .width(remarksColWidth.dp)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "REMARKS",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(vertical = 4.dp)
+                    ) {
+                        HeaderCell("BAY", bayColWidth)
+                        HeaderCell("BED", benchColWidth)
+
+                        pests.forEach { entry ->
+                            SpeciesHeaderCell(
+                                name = entry.displayName,
+                                width = colWidth,
+                                background = PestHeaderColor.copy(alpha = 0.3f)
+                            )
+                        }
+
+                        beneficials.forEach { entry ->
+                            SpeciesHeaderCell(
+                                name = entry.displayName,
+                                width = colWidth,
+                                background = BeneficialHeaderColor.copy(alpha = 0.3f)
+                            )
+                        }
+
+                        diseases.forEach { entry ->
+                            SpeciesHeaderCell(
+                                name = entry.displayName,
+                                width = colWidth,
+                                background = DiseaseHeaderColor.copy(alpha = 0.3f)
+                            )
+                        }
+
+                        HeaderCell("", remarksColWidth)
+                    }
+
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        items(uiState.gridRows) { row ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(bayColWidth.dp)
+                                        .heightIn(min = 44.dp)
+                                        .padding(4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (row.showBayLabel) {
+                                        Text(
+                                            text = row.bayTag,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontSize = 11.sp
                                         )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .width(benchColWidth.dp)
+                                        .heightIn(min = 44.dp)
+                                        .padding(4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = row.benchTag,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 11.sp
+                                    )
+                                }
+
+                                allSpecies.forEach { speciesEntry ->
+                                    val cellKey = "${row.bayIndex}:${row.benchIndex}:${speciesEntry.code}"
+                                    EditableCountCell(
+                                        text = uiState.cellTexts[cellKey].orEmpty(),
+                                        count = uiState.cellValues[cellKey],
+                                        width = colWidth,
+                                        isEditing = activeCellKey == cellKey,
+                                        onActivate = {
+                                            activeCellKey = cellKey
+                                        },
+                                        onTextChange = { value ->
+                                            viewModel.onCellTextChange(
+                                                bayIndex = row.bayIndex,
+                                                bayTag = row.bayTag,
+                                                benchIndex = row.benchIndex,
+                                                benchTag = row.benchTag,
+                                                speciesCode = speciesEntry.code,
+                                                text = value
+                                            )
+                                        },
+                                        onCommit = {
+                                            viewModel.commitCellValue(
+                                                bayIndex = row.bayIndex,
+                                                bayTag = row.bayTag,
+                                                benchIndex = row.benchIndex,
+                                                benchTag = row.benchTag,
+                                                speciesCode = speciesEntry.code
+                                            )
+                                            activeCellKey = null
+                                        }
+                                    )
+                                }
+
+                                val rowKey = "${row.bayIndex}:${row.benchIndex}"
+                                val remarkEditorKey = "remark:$rowKey"
+                                EditableRemarkCell(
+                                    text = uiState.rowRemarks[rowKey].orEmpty(),
+                                    width = remarksColWidth,
+                                    isEditing = activeCellKey == remarkEditorKey,
+                                    onActivate = {
+                                        activeCellKey = remarkEditorKey
+                                    },
+                                    onTextChange = { value ->
+                                        viewModel.onRowRemarkChange(
+                                            bayIndex = row.bayIndex,
+                                            benchIndex = row.benchIndex,
+                                            text = value,
+                                            defaultSpeciesCode = allSpecies.first().code
+                                        )
+                                    },
+                                    onCommit = {
+                                        viewModel.commitRowRemark(
+                                            bayIndex = row.bayIndex,
+                                            bayTag = row.bayTag,
+                                            benchIndex = row.benchIndex,
+                                            benchTag = row.benchTag,
+                                            defaultSpeciesCode = allSpecies.first().code
+                                        )
+                                        activeCellKey = null
                                     }
                                 )
                             }
-
-                            // Notes cell
-                            DataCell(
-                                text = uiState.rowNotes["${row.bayIndex}:${row.bedIndex}"] ?: "",
-                                width = 100
-                            )
                         }
                     }
                 }
             }
-        }
-    }
 
-    // Count entry dialog
-    if (uiState.dialogState != null) {
-        CountEntryDialog(
-            state = uiState.dialogState!!,
-            onCountChange = viewModel::onDialogCountChange,
-            onNotesChange = viewModel::onDialogNotesChange,
-            onConfirm = viewModel::confirmCount,
-            onDismiss = viewModel::dismissDialog
-        )
+            if (scrollState.maxValue > 0) {
+                Slider(
+                    value = scrollState.value.toFloat(),
+                    onValueChange = { value ->
+                        focusManager.clearFocus(force = true)
+                        activeCellKey = null
+                        coroutineScope.launch {
+                            scrollState.scrollTo(value.roundToInt())
+                        }
+                    },
+                    valueRange = 0f..scrollState.maxValue.toFloat(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
     }
 }
 
@@ -233,110 +447,209 @@ private fun HeaderCell(text: String, width: Int) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
         )
     }
 }
 
 @Composable
-private fun DataCell(text: String, width: Int, bold: Boolean = false) {
+private fun SpeciesHeaderCell(name: String, width: Int, background: Color) {
     Box(
         modifier = Modifier
             .width(width.dp)
-            .heightIn(min = 44.dp)
+            .background(background)
             .padding(4.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = text,
-            style = if (bold) MaterialTheme.typography.labelMedium
-            else MaterialTheme.typography.bodySmall,
+            text = name,
+            style = MaterialTheme.typography.labelSmall,
             textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            fontSize = 10.sp
         )
     }
 }
 
 @Composable
-private fun CountCell(count: Int?, width: Int, onClick: () -> Unit) {
-    val bgColor = if (count != null && count > 0) {
-        severityColorFromCount(count).copy(alpha = 0.2f)
+private fun EditableCountCell(
+    text: String,
+    count: Int?,
+    width: Int,
+    isEditing: Boolean,
+    onActivate: () -> Unit,
+    onTextChange: (String) -> Unit,
+    onCommit: () -> Unit
+) {
+    val background = if (count != null && count > 0) {
+        severityColorFromCount(count)
     } else {
         Color.Transparent
     }
 
+    val textColor = when {
+        count == null || count <= 0 -> MaterialTheme.colorScheme.onSurface
+        count >= 6 -> Color.White
+        else -> Color.Black
+    }
+
     Box(
         modifier = Modifier
             .width(width.dp)
             .heightIn(min = 44.dp)
-            .background(bgColor)
+            .background(background)
             .border(0.25.dp, MaterialTheme.colorScheme.outlineVariant)
-            .clickable(onClick = onClick)
-            .padding(4.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = count?.toString() ?: "",
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-            color = if (count != null && count > 10) MaterialTheme.colorScheme.error
-            else MaterialTheme.colorScheme.onSurface
-        )
+        if (isEditing) {
+            val focusRequester = remember { FocusRequester() }
+
+            LaunchedEffect(isEditing) {
+                if (isEditing) {
+                    focusRequester.requestFocus()
+                }
+            }
+
+            BasicTextField(
+                value = text,
+                onValueChange = onTextChange,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { onCommit() }
+                ),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (count != null && count > 0) FontWeight.Bold else FontWeight.Normal,
+                    textAlign = TextAlign.Center,
+                    color = textColor
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .onFocusChanged {
+                        if (!it.isFocused) {
+                            onCommit()
+                        }
+                    },
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        innerTextField()
+                    }
+                }
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onActivate)
+                    .padding(4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (count != null && count > 0) FontWeight.Bold else FontWeight.Normal,
+                    textAlign = TextAlign.Center,
+                    color = textColor
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun CountEntryDialog(
-    state: CountDialogState,
-    onCountChange: (String) -> Unit,
-    onNotesChange: (String) -> Unit,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
+private fun EditableRemarkCell(
+    text: String,
+    width: Int,
+    isEditing: Boolean,
+    onActivate: () -> Unit,
+    onTextChange: (String) -> Unit,
+    onCommit: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Column {
-                Text(state.speciesName, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Bay ${state.bayTag} / Bed ${state.benchTag}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = state.countText,
-                    onValueChange = onCountChange,
-                    label = { Text("Count") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+    Box(
+        modifier = Modifier
+            .width(width.dp)
+            .heightIn(min = 56.dp)
+            .border(0.25.dp, MaterialTheme.colorScheme.outlineVariant)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        if (isEditing) {
+            val focusRequester = remember { FocusRequester() }
 
-                OutlinedTextField(
-                    value = state.notes,
-                    onValueChange = onNotesChange,
-                    label = { Text("Notes (optional)") },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
+            LaunchedEffect(isEditing) {
+                if (isEditing) {
+                    focusRequester.requestFocus()
+                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Icon(Icons.Default.Check, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Save")
+
+            BasicTextField(
+                value = text,
+                onValueChange = onTextChange,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { onCommit() }),
+                textStyle = MaterialTheme.typography.bodySmall.copy(
+                    color = MaterialTheme.colorScheme.onSurface
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .onFocusChanged {
+                        if (!it.isFocused) {
+                            onCommit()
+                        }
+                    },
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(2.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        innerTextField()
+                    }
+                }
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onActivate)
+                    .padding(2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (text.isBlank()) {
+                    Text(
+                        text = "Add remarks",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Click to edit",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
         }
-    )
+    }
 }

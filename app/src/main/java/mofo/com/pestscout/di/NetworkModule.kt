@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import mofo.com.pestscout.BuildConfig
 import mofo.com.pestscout.data.remote.api.PestScoutApi
 import mofo.com.pestscout.data.remote.interceptor.AuthInterceptor
+import mofo.com.pestscout.data.remote.interceptor.SessionExpiryInterceptor
 import mofo.com.pestscout.data.remote.interceptor.TokenRefreshAuthenticator
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -15,6 +16,7 @@ import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.util.concurrent.TimeUnit
+import javax.inject.Named
 import javax.inject.Singleton
 
 @Module
@@ -34,10 +36,12 @@ object NetworkModule {
     @Singleton
     fun provideOkHttpClient(
         authInterceptor: AuthInterceptor,
+        sessionExpiryInterceptor: SessionExpiryInterceptor,
         tokenRefreshAuthenticator: TokenRefreshAuthenticator
     ): OkHttpClient {
         val builder = OkHttpClient.Builder()
             .addInterceptor(authInterceptor)
+            .addInterceptor(sessionExpiryInterceptor)
             .authenticator(tokenRefreshAuthenticator)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -52,6 +56,15 @@ object NetworkModule {
 
         return builder.build()
     }
+
+    @Provides
+    @Singleton
+    @Named("storageUploadClient")
+    fun provideStorageUploadClient(): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
 
     @Provides
     @Singleton

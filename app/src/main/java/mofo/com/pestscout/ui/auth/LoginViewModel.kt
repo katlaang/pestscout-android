@@ -18,6 +18,7 @@ data class LoginUiState(
     val errorMessage: String? = null,
     val loginSuccess: Boolean = false,
     val userRole: String? = null,
+    val userFarmId: String? = null,
     val passwordChangeRequired: Boolean = false
 )
 
@@ -54,17 +55,16 @@ class LoginViewModel @Inject constructor(
                         isLoading = false,
                         loginSuccess = true,
                         userRole = user?.role,
+                        userFarmId = user?.farmId,
                         passwordChangeRequired = user?.passwordChangeRequired == true || user?.passwordExpired == true
                     )
                 }
-
                 is Resource.Error -> {
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
                         errorMessage = result.message
                     )
                 }
-
                 is Resource.Loading -> {}
             }
         }

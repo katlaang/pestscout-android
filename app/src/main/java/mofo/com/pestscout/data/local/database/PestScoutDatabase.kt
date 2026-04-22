@@ -11,7 +11,7 @@ import mofo.com.pestscout.data.local.entity.*
         ObservationEntity::class,
         FarmEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class PestScoutDatabase : RoomDatabase() {

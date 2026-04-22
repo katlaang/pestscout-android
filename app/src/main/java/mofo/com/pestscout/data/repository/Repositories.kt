@@ -1,5 +1,6 @@
 package mofo.com.pestscout.data.repository
 
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 import mofo.com.pestscout.data.local.TokenManager
 import mofo.com.pestscout.data.local.dao.FarmDao
@@ -12,7 +13,12 @@ import mofo.com.pestscout.data.remote.api.PestScoutApi
 import mofo.com.pestscout.data.remote.dto.*
 import mofo.com.pestscout.util.Resource
 import mofo.com.pestscout.util.safeApiCall
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import javax.inject.Inject
+import javax.inject.Named
 import javax.inject.Singleton
 
 // ═══════════════════════════════════════════════════════════════
@@ -130,17 +136,16 @@ class FarmRepository @Inject constructor(
         val result = safeApiCall { api.listFarms() }
         if (result is Resource.Success) {
             result.data?.forEach { farm ->
-                farmDao.upsert(
-                    FarmEntity(
-                        id = farm.id, name = farm.name, farmTag = farm.farmTag,
-                        description = farm.description,
-                        country = farm.country, structureType = farm.structureType,
-                        subscriptionStatus = farm.subscriptionStatus,
-                        subscriptionTier = farm.subscriptionTier,
-                        defaultBayCount = farm.defaultBayCount,
-                        defaultBenchesPerBay = farm.defaultBenchesPerBay
-                    )
-                )
+                farmDao.upsert(FarmEntity(
+                    id = farm.id, name = farm.name, farmTag = farm.farmTag,
+                    description = farm.description,
+                    country = farm.country,
+                    subscriptionStatus = farm.subscriptionStatus,
+                    subscriptionTier = farm.subscriptionTier,
+                    structureType = farm.structureType,
+                    defaultBayCount = farm.defaultBayCount ?: 0,
+                    defaultBenchesPerBay = farm.defaultBenchesPerBay ?: 0
+                ))
             }
         }
         return result
@@ -197,10 +202,7 @@ class FarmRepository @Inject constructor(
     suspend fun listCustomSpecies(farmId: String, category: String? = null): Resource<List<CustomSpeciesDto>> =
         safeApiCall { api.listCustomSpecies(farmId, category) }
 
-    suspend fun createCustomSpecies(
-        farmId: String,
-        request: CreateCustomSpeciesRequestDto
-    ): Resource<List<CustomSpeciesDto>> =
+    suspend fun createCustomSpecies(farmId: String, request: CreateCustomSpeciesRequestDto): Resource<List<CustomSpeciesDto>> =
         safeApiCall { api.createCustomSpecies(farmId, request) }
 
     // ── Farm License ──
@@ -211,10 +213,7 @@ class FarmRepository @Inject constructor(
     suspend fun generateFarmLicense(farmId: String): Resource<FarmLicenseResponseDto> =
         safeApiCall { api.generateFarmLicense(farmId) }
 
-    suspend fun updateFarmLicense(
-        farmId: String,
-        request: UpdateFarmLicenseRequestDto
-    ): Resource<FarmLicenseResponseDto> =
+    suspend fun updateFarmLicense(farmId: String, request: UpdateFarmLicenseRequestDto): Resource<FarmLicenseResponseDto> =
         safeApiCall { api.updateFarmLicense(farmId, request) }
 
     suspend fun getFarmLicenseHistory(farmId: String): Resource<List<FarmLicenseHistoryResponseDto>> =
@@ -225,11 +224,7 @@ class FarmRepository @Inject constructor(
     suspend fun listFarmFeatures(farmId: String): Resource<List<FarmFeatureStatusResponseDto>> =
         safeApiCall { api.listFarmFeatures(farmId) }
 
-    suspend fun updateFarmFeature(
-        farmId: String,
-        featureKey: String,
-        enabled: Boolean
-    ): Resource<FarmFeatureStatusResponseDto> =
+    suspend fun updateFarmFeature(farmId: String, featureKey: String, enabled: Boolean): Resource<FarmFeatureStatusResponseDto> =
         safeApiCall { api.updateFarmFeature(farmId, featureKey, UpdateFarmFeatureRequestDto(enabled)) }
 }
 
@@ -267,25 +262,16 @@ class SessionRepository @Inject constructor(
     suspend fun startSession(sessionId: String): Resource<ScoutingSessionDetailDto> =
         safeApiCall { api.startSession(sessionId) }
 
-    suspend fun requestRemoteStart(
-        sessionId: String,
-        request: RemoteStartSessionRequestDto
-    ): Resource<ScoutingSessionDetailDto> =
+    suspend fun requestRemoteStart(sessionId: String, request: RemoteStartSessionRequestDto): Resource<ScoutingSessionDetailDto> =
         safeApiCall { api.requestRemoteStart(sessionId, request) }
 
-    suspend fun acceptRemoteStart(
-        sessionId: String,
-        request: AcceptRemoteStartRequestDto
-    ): Resource<ScoutingSessionDetailDto> =
+    suspend fun acceptRemoteStart(sessionId: String, request: AcceptRemoteStartRequestDto): Resource<ScoutingSessionDetailDto> =
         safeApiCall { api.acceptRemoteStart(sessionId, request) }
 
     suspend fun submitSession(sessionId: String, request: SubmitSessionRequestDto): Resource<ScoutingSessionDetailDto> =
         safeApiCall { api.submitSession(sessionId, request) }
 
-    suspend fun completeSession(
-        sessionId: String,
-        request: AcceptSessionRequestDto
-    ): Resource<ScoutingSessionDetailDto> =
+    suspend fun completeSession(sessionId: String, request: AcceptSessionRequestDto): Resource<ScoutingSessionDetailDto> =
         safeApiCall { api.completeSession(sessionId, request) }
 
     suspend fun reopenSession(sessionId: String, request: ReopenSessionRequestDto): Resource<ScoutingSessionDetailDto> =
@@ -294,40 +280,83 @@ class SessionRepository @Inject constructor(
     // ── Observations (offline-first) ──
 
     suspend fun upsertObservation(sessionId: String, request: UpsertObservationRequestDto): Resource<ObservationDto> {
-        // Save locally first
-        observationDao.upsert(
-            ObservationEntity(
-                id = request.clientRequestId ?: java.util.UUID.randomUUID().toString(),
-                sessionId = sessionId,
-                sessionTargetId = request.sessionTargetId ?: "",
-                speciesCode = request.speciesCode,
-                speciesDisplayName = null,
-                category = null,
-                bayIndex = request.bayIndex,
-                bayTag = request.bayTag,
-                benchIndex = request.benchIndex,
-                benchTag = request.benchTag,
-                spotIndex = request.spotIndex ?: 1,
-                count = request.count,
-                notes = request.notes,
-                syncStatus = "PENDING_UPLOAD"
-            )
-        )
+        // Ensure the session exists in Room first (prevents FK constraint crash)
+        ensureSessionInRoom(sessionId)
+
+        // Save locally first (offline-first)
+        observationDao.upsert(ObservationEntity(
+            id = request.clientRequestId ?: java.util.UUID.randomUUID().toString(),
+            sessionId = sessionId,
+            sessionTargetId = request.sessionTargetId ?: "",
+            speciesCode = request.speciesCode,
+            customSpeciesId = request.customSpeciesId,
+            speciesDisplayName = null,
+            category = null,
+            bayIndex = request.bayIndex,
+            bayTag = request.bayTag,
+            benchIndex = request.benchIndex,
+            benchTag = request.benchTag,
+            spotIndex = request.spotIndex ?: 1,
+            count = request.count,
+            notes = request.notes,
+            syncStatus = "PENDING_UPLOAD"
+        ))
         // Try remote
         return safeApiCall { api.upsertObservation(sessionId, request) }
     }
 
-    suspend fun updateObservation(
-        sessionId: String,
-        observationId: String,
-        request: UpsertObservationRequestDto
-    ): Resource<ObservationDto> =
+    /**
+     * Ensures the session row exists in Room's sessions table.
+     * Required because ObservationEntity has a FK → SessionEntity.
+     * Fetches from API if not already cached locally.
+     */
+    private suspend fun ensureSessionInRoom(sessionId: String) {
+        val existsLocally = sessionDao.getSession(sessionId) != null
+        if (existsLocally) return
+
+        // Fetch from API and cache
+        when (val result = safeApiCall { api.getSession(sessionId) }) {
+            is Resource.Success -> {
+                val session = result.data ?: return
+                sessionDao.upsert(SessionEntity(
+                    id = session.id,
+                    farmId = session.farmId,
+                    sessionDate = session.sessionDate,
+                    weekNumber = session.weekNumber,
+                    status = session.status,
+                    scoutId = session.scoutId,
+                    crop = session.crop,
+                    variety = session.variety,
+                    temperatureCelsius = session.temperatureCelsius,
+                    relativeHumidityPercent = session.relativeHumidityPercent,
+                    notes = session.notes,
+                    farmName = session.farmName
+                ))
+            }
+            else -> {
+                // If API fails, insert a minimal stub so FK doesn't crash
+                sessionDao.upsert(SessionEntity(
+                    id = sessionId,
+                    farmId = "",
+                    sessionDate = "",
+                    weekNumber = null,
+                    status = "UNKNOWN",
+                    scoutId = null,
+                    crop = null,
+                    variety = null,
+                    temperatureCelsius = null,
+                    relativeHumidityPercent = null,
+                    notes = null,
+                    farmName = null
+                ))
+            }
+        }
+    }
+
+    suspend fun updateObservation(sessionId: String, observationId: String, request: UpsertObservationRequestDto): Resource<ObservationDto> =
         safeApiCall { api.updateObservation(sessionId, observationId, request) }
 
-    suspend fun bulkUpsertObservations(
-        sessionId: String,
-        request: BulkUpsertObservationsRequestDto
-    ): Resource<List<ObservationDto>> =
+    suspend fun bulkUpsertObservations(sessionId: String, request: BulkUpsertObservationsRequestDto): Resource<List<ObservationDto>> =
         safeApiCall { api.bulkUpsertObservations(sessionId, request) }
 
     suspend fun deleteObservation(sessionId: String, observationId: String): Resource<Unit> =
@@ -335,11 +364,7 @@ class SessionRepository @Inject constructor(
 
     // ── Sync ──
 
-    suspend fun syncSessions(
-        farmId: String,
-        since: String,
-        includeDeleted: Boolean = false
-    ): Resource<ScoutingSyncResponseDto> =
+    suspend fun syncSessions(farmId: String, since: String, includeDeleted: Boolean = false): Resource<ScoutingSyncResponseDto> =
         safeApiCall { api.syncSessions(farmId, since, includeDeleted) }
 
     // ── Audit ──
@@ -362,12 +387,13 @@ class SessionRepository @Inject constructor(
 
 @Singleton
 class PhotoRepository @Inject constructor(
-    private val api: PestScoutApi
+    private val api: PestScoutApi,
+    @Named("storageUploadClient") private val storageUploadClient: OkHttpClient
 ) {
     suspend fun listSessionPhotos(sessionId: String): Resource<List<ScoutingPhotoDto>> =
         safeApiCall { api.listSessionPhotos(sessionId) }
 
-    suspend fun registerPhoto(request: PhotoMetadataRequestDto): Resource<ScoutingPhotoDto> =
+    suspend fun registerPhoto(request: PhotoMetadataRequestDto): Resource<RegisterScoutingPhotoResponseDto> =
         safeApiCall { api.registerPhoto(request) }
 
     suspend fun confirmUpload(request: PhotoUploadConfirmDto): Resource<ScoutingPhotoDto> =
@@ -375,6 +401,51 @@ class PhotoRepository @Inject constructor(
 
     suspend fun deletePhoto(sessionId: String, photoId: String): Resource<Unit> =
         safeApiCall { api.deletePhoto(sessionId, photoId) }
+
+    suspend fun uploadRegisteredPhoto(
+        registerResponse: RegisterScoutingPhotoResponseDto,
+        file: File
+    ): Resource<Unit> {
+        val uploadUrl = registerResponse.uploadUrl
+            ?: registerResponse.storageUrl
+            ?: registerResponse.signedUrl
+            ?: registerResponse.presignedUrl
+            ?: return Resource.Error("Photo register response did not include an upload URL")
+
+        return try {
+            val headers = linkedMapOf<String, String>().apply {
+                putAll(registerResponse.headers)
+                putAll(registerResponse.uploadHeaders)
+                putAll(registerResponse.requiredHeaders)
+            }
+            val request = Request.Builder()
+                .url(uploadUrl)
+                .put(file.asRequestBody(resolveMediaType(file).toMediaType()))
+                .apply {
+                    headers.forEach { (key, value) -> addHeader(key, value) }
+                }
+                .build()
+
+            storageUploadClient.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    Resource.Success(Unit)
+                } else {
+                    Resource.Error("Photo upload failed with code ${response.code}")
+                }
+            }
+        } catch (e: Exception) {
+            Resource.Error(e.localizedMessage ?: "Photo upload failed")
+        }
+    }
+
+    private fun resolveMediaType(file: File): String {
+        return when (file.extension.lowercase()) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            else -> "application/octet-stream"
+        }
+    }
 
     // ── Photo Analysis ──
 
@@ -384,10 +455,7 @@ class PhotoRepository @Inject constructor(
     suspend fun getPhotoAnalysis(photoId: String, farmId: String): Resource<PhotoAnalysisResponseDto> =
         safeApiCall { api.getPhotoAnalysis(photoId, farmId) }
 
-    suspend fun reviewPhotoAnalysis(
-        photoId: String,
-        request: PhotoAnalysisReviewRequestDto
-    ): Resource<PhotoAnalysisResponseDto> =
+    suspend fun reviewPhotoAnalysis(photoId: String, request: PhotoAnalysisReviewRequestDto): Resource<PhotoAnalysisResponseDto> =
         safeApiCall { api.reviewPhotoAnalysis(photoId, request) }
 
     suspend fun getPhotoAnalysisAccuracy(farmId: String): Resource<PhotoAnalysisAccuracyResponseDto> =
@@ -414,12 +482,7 @@ class AnalyticsRepository @Inject constructor(
     suspend fun getHeatmap(farmId: String, week: Int, year: Int): Resource<HeatmapResponseDto> =
         safeApiCall { api.getHeatmap(farmId, week, year) }
 
-    suspend fun getHeatmapTimeline(
-        farmId: String,
-        rangeUnit: String = "MONTHS",
-        rangeSize: Int = 1,
-        endDate: String? = null
-    ): Resource<HeatmapTimelineResponseDto> =
+    suspend fun getHeatmapTimeline(farmId: String, rangeUnit: String = "MONTHS", rangeSize: Int = 1, endDate: String? = null): Resource<HeatmapTimelineResponseDto> =
         safeApiCall { api.getHeatmapTimeline(farmId, rangeUnit, rangeSize, endDate) }
 
     suspend fun getMonthlyHeatmap(farmId: String, year: Int, month: Int): Resource<MonthlyHeatmapResponseDto> =
@@ -427,12 +490,7 @@ class AnalyticsRepository @Inject constructor(
 
     // ── Trends ──
 
-    suspend fun getPestTrend(
-        farmId: String,
-        speciesCode: String,
-        from: String,
-        to: String
-    ): Resource<PestTrendResponseDto> =
+    suspend fun getPestTrend(farmId: String, speciesCode: String, from: String, to: String): Resource<PestTrendResponseDto> =
         safeApiCall { api.getPestTrend(farmId, speciesCode, from, to) }
 
     suspend fun getWeeklyPestTrends(farmId: String): Resource<List<WeeklyPestTrendDto>> =
@@ -441,11 +499,7 @@ class AnalyticsRepository @Inject constructor(
     suspend fun getSeverityTrend(farmId: String): Resource<List<SeverityTrendPointDto>> =
         safeApiCall { api.getSeverityTrend(farmId) }
 
-    suspend fun getGreenhouseWeeklyCounts(
-        farmId: String,
-        year: Int? = null,
-        speciesCode: String? = null
-    ): Resource<List<GreenhouseWeeklyCountDto>> =
+    suspend fun getGreenhouseWeeklyCounts(farmId: String, year: Int? = null, speciesCode: String? = null): Resource<List<GreenhouseWeeklyCountDto>> =
         safeApiCall { api.getGreenhouseWeeklyCounts(farmId, year, speciesCode) }
 
     // ── Reporting ──
@@ -474,11 +528,7 @@ class OptionalCapabilitiesRepository @Inject constructor(
     suspend fun getPredictiveForecast(farmId: String): Resource<PredictiveModelResponseDto> =
         safeApiCall { api.getPredictiveForecast(farmId) }
 
-    suspend fun getGisHeatmapLayers(
-        farmId: String,
-        week: Int? = null,
-        year: Int? = null
-    ): Resource<GisHeatmapResponseDto> =
+    suspend fun getGisHeatmapLayers(farmId: String, week: Int? = null, year: Int? = null): Resource<GisHeatmapResponseDto> =
         safeApiCall { api.getGisHeatmapLayers(farmId, week, year) }
 
     suspend fun getTreatmentRecommendations(farmId: String): Resource<TreatmentRecommendationResponseDto> =

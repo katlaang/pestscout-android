@@ -1,9 +1,6 @@
 package mofo.com.pestscout.data.local.entity
 
-import androidx.room.Entity
-import androidx.room.ForeignKey
-import androidx.room.Index
-import androidx.room.PrimaryKey
+import androidx.room.*
 
 @Entity(tableName = "sessions")
 data class SessionEntity(
@@ -40,6 +37,7 @@ data class ObservationEntity(
     val sessionId: String,
     val sessionTargetId: String,
     val speciesCode: String?,
+    val customSpeciesId: String? = null,
     val speciesDisplayName: String?,
     val category: String?,
     val bayIndex: Int,
