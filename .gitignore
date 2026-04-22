@@ -1,0 +1,22 @@
+# Android/Gradle build output
+build/
+.gradle/
+.gradle-user-home/
+.kotlin/
+
+# IDE and local machine files
+.idea/
+.claude/
+*.iml
+local.properties
+
+# Native/Android Studio generated folders
+.cxx/
+.externalNativeBuild/
+captures/
+
+# Local debug logs
+gradle-build*.log
+
+# Stray malformed scaffold directory
+{app/
